@@ -1,0 +1,298 @@
+Transformers: Call of the Future (PS2) - Model, Texture & Audio Tools
+=====================================================================
+
+Requirements: Python 3.8+ with tkinter, plus:
+    pip install numpy pillow "pyglet>=2.1"
+(pyglet is needed for the model viewer and for playback in the audio viewer.)
+
+Folder layout
+  Texture Viewer.bat        texture browser / exporter (GUI)
+  Model Viewer.bat          model viewer (3D, textured)
+  Audio Viewer.bat          audio browser / player / exporter (GUI)
+  FORMAT.md                 notes on the game's file formats
+  requirements.txt          the Python packages
+  scripts\                  the Python scripts (keep them together):
+    cotf_tex_gui.py           texture browser   (Texture Viewer.bat)
+    cotf_model_viewer.py      model viewer      (Model Viewer.bat)
+    cotf_audio_gui.py         audio browser     (Audio Viewer.bat)
+    cotf_extract.py           batch extractor   (command line)
+    cotf_core.py              archives, decompression, models, textures (library)
+    cotf_export.py            glTF (.glb) / OBJ / PNG writer (library)
+    cotf_anim.py              animations (library)
+    cotf_audio.py             audio: PS-ADPCM decoder, sound lists, .wav (library)
+The .bat files run the matching script with "py -3" (or "python" if the py
+launcher isn't installed); drag a game folder onto a .bat to open it
+directly. If a tool stops with an error the window stays open to show it.
+The commands below are run from this folder.
+
+The game folder
+---------------
+The folder copied off the disc: SLPM_654.07 (the game executable) and the
+D_*.BIN data files (plus JP\). The tools read each archive's entry table
+from the executable, so SLPM_654.07 must be there. Picking a parent folder
+or a sub-folder also works: the tools look one level up and down.
+
+Texture browser
+---------------
+    Texture Viewer.bat                     (or python scripts\cotf_tex_gui.py)
+    python scripts\cotf_tex_gui.py "D:\PS2\CotF"
+
+Started without a folder it asks for one straight away (File > Open game
+folder... picks another). Every archive entry is scanned (about 20 seconds;
+the list fills in as it goes) and every texture is listed:
+
+  2D image      pictures in the game's "Q_"/"q_" image containers:
+                D_FACE (portraits), D_CUTIN (cut-ins), D_SYS and JP/D_SYS
+                (menus, HUD), D_RMAP (radar maps), D_BG (backgrounds).
+                The palette's colour key (entry 0) is transparent.
+  model         every texture stored in a model, once per palette the
+                model uses with it (the Palette column gives the CLUT
+                address). Textures marked "GS memory view" are what the
+                game samples when it reads uploaded data in another pixel
+                format (see FORMAT.md). The raw uploads behind them (e.g.
+                8-bit pixels stored as a 32-bit image) are not listed, as
+                they only look like noise.
+  texture set   the shared battle textures in D_BTUNIT/000. They have no
+                palette of their own (each battle unit supplies one), so
+                they are shown in greyscale here; the model viewer shows
+                them in colour on the models that use them.
+
+  - Click a texture to preview it; arrow keys move through the list.
+  - Search box: matches entry, name, size (e.g. "256x256"), format, kind,
+    note or archive description ("portraits", "battle"). Several words
+    narrow the results further.
+  - Format filter, "Hide duplicates" (on by default: textures that decode
+    to the same picture are listed once - the same texture is stored in
+    several places, e.g. a character in both D_MODEL and D_BTUNIT; untick it
+    to see every copy).
+  - Click column headings to sort.
+  - Zoom / Background / Alpha controls change the preview only.
+  - Export selected / Export all listed: writes PNGs into a folder tree
+    <export folder>/<archive>/<entry>/<name>.png.
+  - Double-click (or Ctrl+S) saves the previewed texture as a single PNG.
+  - Right-click: copy name / archive path, show all textures from that entry.
+Entries that fail to decode are skipped and listed in the console.
+
+Model viewer
+------------
+    Model Viewer.bat                            (asks for the game folder)
+    python scripts\cotf_model_viewer.py "D:\PS2\CotF"
+
+Every model in D_MODEL (story mode), D_BTUNIT (battle units and, in packs
+192/193, battle effects), D_BITM, D_MAP (maps), D_ANI (the props of the
+special attacks), D_EVEANI and D_SYS is listed on the left, named
+"<archive> <entry> · <name>" (see "Model names" below), and drawn
+textured on the right. Battle units that use the shared battle texture set get those
+textures (with their own palettes) automatically.
+
+  Up / Down (or mouse wheel over the list)   previous / next model
+  PgUp / PgDn, Home / End                    jump through the list
+  Search box at the top of the list           click it (or press / or Ctrl+F) and
+                                             type; matches model names and
+                                             entries; if the shown model no
+                                             longer matches, the top match
+                                             opens; Enter opens the highlighted
+                                             match; Esc or the x button clears
+  Scroll bar                                 drag the thumb or click the track
+  Right edge of the side panel               drag to resize the panel (remembered)
+  Left drag = orbit, right/middle/shift drag = pan, wheel = zoom, F = frame
+  Space   auto-rotate
+  T - textures              L - lighting           V - vertex colors
+  W - wireframe             S - skeleton           C - backface culling
+  B - background color      N - show duplicate models (off by default)
+  K - sky domes on maps: a map's sky sphere is drawn so it disappears when
+      seen from outside (so you can see the level) and shows when you zoom
+      inside it; K hides it completely. The camera frames the level, not
+      the sky.
+  H or the "Help" button (top right): show / hide the key list
+  A or the "Animations" button   animations: the clips (from D_ANI.BIN)
+      that fit the model, grouped the way the game loads them (worked
+      out from the game's code, SLPM_654.07):
+        "this unit's own clips"   D_ANI 224 + the unit's number: its
+                               transformation, special attacks and, for
+                               some units, their alternate-mode moves.
+                               The game loads exactly this pack for the
+                               unit. Units up to D_BTUNIT 063 have one, and
+                               a few later ones (Computron, Skylynx, Raiden,
+                               Predaking, Abominus, the clones); the rest -
+                               Grimlock, the Dinobots, ... - have none.
+        "battle moves"         the unit's battle moveset (idle, walk,
+                               attacks, hits, ...): D_ANI 000 for most
+                               units; Arcee (001), Trypticon (002),
+                               Sharkticon (003), Computron, Raiden,
+                               Predaking and Abominus (004) and Skylynx
+                               (005) use their own instead. Vehicles and
+                               creatures have none.
+        "<unit>'s, fits by joint names"   another unit's own clips whose
+                               every joint exists in this model. The game
+                               never plays these on this model; they are
+                               listed separately so you can still preview
+                               and export them (another unit's special
+                               attack on this body, say).
+      The battle moves were made for a 18.9-unit hip height; the game
+      scales their movement (the keyed translations) by the unit's own
+      hip height / 18.9 so small and big units keep their feet on the
+      ground, and so does the viewer (and the export). Transformations
+      and alternate-mode clips are played unscaled, as in the game.
+      Clips are named aniEEE_SSS (D_ANI entry EEE, pack slot SSS), with
+      their length in frames and seconds (60 frames per second, the
+      game's own rate). Clips stored more than once are listed once.
+      Click a clip to play it. Play/Pause (or P), < and > (or [ and ]) step
+      one frame, Loop, speed (0.25x - 2x), "Bind pose" stops and shows the
+      model as stored. Click or drag the timeline to scrub. The skeleton
+      overlay (S) follows the animation, and F frames the animated pose.
+      Closing the panel shows the bind pose again. Hidden parts (scaled to
+      0, like Optimus Prime's trailer) appear when a clip scales them up.
+  I or the "Surfaces" button   surface inspector: for every surface of the
+      model - the node it is attached to, triangle and vertex counts, its
+      material (number and name), the texture and palette (CLUT) it uses,
+      and the texture with a thumbnail, size, format and where it is stored
+      ("this file" or "from D_BTUNIT/000").
+      Click a surface to show only its faces (click again or Esc to show
+      all); click a thumbnail for a large preview, click another thumbnail
+      to switch to it. Scroll with the mouse wheel.
+  E, Ctrl+E or the "Export" button (top right)
+          export the current model as a binary glTF file (.glb) plus its
+          textures as separate PNG files, in
+          .model_exports/<archive>/<model name>/ next to the .bat files
+          (or ~/CotF_PS2_Viewer/.model_exports if that folder is read-only;
+          the dot keeps it at the top of the folder). The "Export Folder"
+          button (right of "Export") opens that folder.
+          The .glb refers to the PNGs by file name, so keep them together.
+          What goes in depends on the Settings (O):
+          - the pieces (surfaces) with normals, UVs and vertex colours, and a
+            material per texture (alpha cut-out where the texture has
+            transparency, alpha blending where the game blends): merged into
+            one mesh named after the model, or with Merge Pieces off, every
+            piece as its own mesh named surfNNN_<node>;
+          - with Export Skeleton on, the skeleton: every node of the model
+            (000_name, 001_name, ...) as a bone in the bind pose, and the
+            vertex weights. The game attaches every piece rigidly to one
+            node, so each vertex follows exactly one bone with weight 1.
+            Moving a bone in Blender moves the parts attached to it.
+          - with Export Animations on (needs Export Skeleton), every clip
+            listed in the Animations panel as a named glTF animation
+            (aniEEE_SSS; a Blender action each), sampled at 60 frames per
+            second. A bone that any clip moves is keyed in every clip, so
+            switching actions in Blender never leaves a bone posed by the
+            previous one. Characters fit about 265 clips: the export then
+            takes 15-20 seconds and the .glb is about 20 MB.
+            Bones carry rotation and position only; the game's scaling is
+            baked into the vertices, so edit mode, the rest pose and the
+            viewer all match. Imports upright (File > Import > glTF 2.0).
+          Hidden parts: a few models hide parts by scaling a node to almost
+          zero (Optimus Prime's folded trailer, under the bone
+          "202_tnu_cnt"; parts of Ultra Magnus and Octane). With the skeleton
+          they are exported in place and that bone is scaled to 0.00001 in
+          the pose: they are hidden as in the game, show in edit mode, and
+          appear when you set the bone's scale to 1 in pose mode. Without
+          the skeleton they are left out.
+          While you are typing in the search box, plain E types an "e";
+          use Ctrl+E or the button, or press Enter/Esc to leave the box.
+  O or the "Settings" button (top right)
+          export settings, remembered between sessions (click a setting to
+          switch it; the panel shares the right edge with the surface
+          inspector and the animations):
+            Merge Pieces (on)     Automatically merge the model's
+                                  individual pieces into a single mesh.
+            Export Skeleton (on)  Export the model's bones and weights,
+                                  if they exist.
+            Export Animations (off)  Export the model's animations, if they
+                                  exist. Needs Export Skeleton.
+  F12     screenshot (screenshots folder next to the .bat files)
+
+The bottom line shows the scan progress, how many models and textures are
+indexed, and the result of the last action.
+
+Duplicate models (N, hidden by default): models whose data is byte-for-byte
+identical to another entry of the same archive. The first copy is kept.
+
+Models are shown in their bind pose, Y up (the game's root node flips Y
+and Z for its camera; the viewer and the exports undo that).
+
+Model names: the model files themselves hold no names, so characters are
+named from the game's own unit list (D_MESS, with the Japanese name from
+JP/D_MESS in brackets when it differs), e.g. "D_MODEL 033 · Optimus Prime
+(Convoy)". D_BTUNIT has the battle versions; D_MODEL entry n is the same
+character as D_BTUNIT entry n - 32. Extra entries are labelled "#2", "#3"
+(more forms or copies of a unit), "empty slot (stand-in)" (an unused unit
+slot that holds an Optimus Prime model), "vehicle", "creature" or "weapon".
+Props and maps show their first part name ("wakusei", "e_sora01", ...).
+Search works on all of these ("Grimlock", "Convoy", "weapon").
+
+Audio browser
+-------------
+    Audio Viewer.bat                            (asks for the game folder)
+    python scripts\cotf_audio_gui.py "D:\PS2\CotF"
+
+Needs D_AUDIO.BIN, VOICE.BIN and D_SE.BIN in the game folder (any of them
+missing: that part is left out). Every sound is listed:
+  music          D_AUDIO entries 0-47 ("BGM 00" ...): stereo, 44100 Hz.
+                 The Note column gives the loop start; the track loops
+                 from there to its end (three short jingles play once).
+  voice          VOICE.BIN, clips "VOICE 0000" ... in file order: mono,
+                 22050 Hz. The file stores no sample rate; 22050 Hz is
+                 worked out from the recordings (speech pitch and
+                 spectrum), so if voices sound off, that is why.
+                 The Dialogue column shows the line and who says it
+                 ("Optimus Prime: Autobots, roll out!") and the Note column
+                 the story chapter, read from the story scripts (D_SCE.BIN,
+                 D_MESS.BIN and SLPM_654.07). 3,175 clips get a line; the
+                 rest are mostly battle shouts, which no script plays.
+                 Lines are the game's subtitles, so a few differ a little
+                 from what is spoken.
+  sound effect   every sample of the sound banks in D_SE ("SE 016-03" =
+                 bank 16, sample 3), with the bank's own sample rate.
+The game names none of the music or sound effects. Search matches entry,
+name, type, bank, rate, note, speaker and line ("BGM 1", "D_SE/016",
+"22050", "Megatron", "roll out").
+  - Type filter: all, music, voices or sound effects.
+  - "Hide duplicates and silence" (on by default): byte-identical copies
+    are listed once, and the 220 silent placeholder voice clips are hidden.
+  - Click a row: waveform (left and right channel for music; the darker
+    band is the peak level, the lighter one the loudness; the dashed line
+    marks the loop start). Information under it.
+  - Play / Pause (or Space, double-click, Enter), Stop, Loop (music loops
+    from its loop start, everything else from the beginning), Volume.
+    Click or drag on the waveform to jump there.
+  - Export selected / Export all listed: 16-bit .wav files into a folder
+    tree (<folder>/D_AUDIO/BGM_00.wav, <folder>/VOICE/VOICE_0011.wav,
+    <folder>/D_SE/016/SE_016-03.wav). Music keeps its loop points in the
+    .wav ("smpl" chunk, read by most samplers and audio editors).
+    Voice clips that have a line also get <folder>/VOICE/dialogue.csv
+    (file, clip, seconds, chapter, speaker, line; opens in Excel).
+  - Right-click: play, export, copy name, show all samples of that bank.
+Playback uses pyglet (on Windows without pyglet: the built-in winsound,
+which plays from the start only). Without a sound device it plays silently;
+the status line says so.
+
+Batch extractor
+---------------
+    python scripts\cotf_extract.py OUT_DIR "D:\PS2\CotF"
+    python scripts\cotf_extract.py --obj OUT_DIR "D:\PS2\CotF"
+    python scripts\cotf_extract.py --list "D:\PS2\CotF"
+
+Exports every model (.glb with skeleton, the model's own animations and PNG
+textures, as above) into
+OUT_DIR/<archive>/models/<model>/ (e.g. D_MODEL_033_Optimus_Prime_Convoy/) and every texture (PNG) into
+OUT_DIR/<archive>/textures/<entry>/. Everything takes about two minutes
+and 340 MB.
+  --obj            Wavefront OBJ + MTL instead of .glb (no skeleton)
+  --separate       every piece as its own mesh (Merge Pieces off)
+  --no-skeleton    leave out bones and weights (Export Skeleton off)
+  --animations own|moves|all|none
+                   moves: the unit's own clips and its battle moveset;
+                   own (default): the unit's own clips (its
+                   transformation, special attack, ...); all: every clip
+                   the Animations panel lists (about 20 MB per character,
+                   so a full export gets very big); none: no animations
+  --audio          also export every sound as .wav into OUT_DIR/audio/
+                   (D_AUDIO/, VOICE/, D_SE/<bank>/; duplicates and silent
+                   clips left out; about 1.5 GB, a minute or two;
+                   audio/VOICE/dialogue.csv lists the voice lines)
+  --audio-only     only the audio
+  --models-only    only the models
+  --textures-only  only the textures
+  --filter TEXT    only entries whose name contains TEXT, e.g.
+                   --filter D_MODEL/033
+  --list           print the models and textures of every archive instead
