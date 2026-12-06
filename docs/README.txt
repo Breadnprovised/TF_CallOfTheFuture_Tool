@@ -38,7 +38,8 @@ Double-click a .bat file, or drag the game folder onto it.
       attacks, hits), then other units' clips that fit, with play /
       pause, frame step ([ ]), loop, speed and a timeline to scrub.
       E = export .glb + PNG textures, O = export settings
-      (Merge Pieces, Export Skeleton, Export Animations).
+      (Merge Pieces, Convert to Texture Atlas, Separate Robot and Vehicle
+      Modes, Export Skeleton, Export Animations).
       K = sky domes on maps, N = show/hide duplicate models.
 
   Audio Viewer.bat
@@ -54,7 +55,9 @@ Command-line tool (in the scripts folder)
 -----------------------------------------
   Extractor            python scripts\cotf_extract.py OUT_DIR "D:\PS2\CotF"
       Exports every model (.glb with skeleton and the model's own animations
-      + PNG; --animations own|moves|all|none, --separate, --no-skeleton,
+      + PNG; --animations own|moves|all|none, --separate, --split-modes, --atlas
+      [--atlas-keep-tiling, --atlas-any-size, --atlas-square],
+      --no-skeleton,
       --obj for OBJ + MTL)
       and every texture (PNG), grouped by archive (D_MODEL, D_BTUNIT, ...).
       --audio also exports every sound as .wav (--audio-only: just those).

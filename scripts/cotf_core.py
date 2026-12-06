@@ -567,7 +567,8 @@ class Model:
                 if tex is not None and tex.bpp in (4, 8):
                     pal = cbp if cbp in self.palettes else None
                     if pal is None:
-                        self.warnings.append(f"palette at CBP {cbp:#x} not found")
+                        self._missing_pal = getattr(self, "_missing_pal", {})
+                        self._missing_pal[k] = cbp
             self.mats.append((tex, pal, mname, alpha))
         # ---- surfaces
         self.surfaces = []
@@ -581,6 +582,49 @@ class Model:
                     continue
                 if s is not None:
                     self.surfaces.append(s)
+        self._borrow_palettes()
+
+    def _borrow_palettes(self):
+        """A few models (Hardhead, Blitzwing #2, Motormaster, one prop) have
+        materials asking for the palette right after their last one - one the
+        game files don't contain (the conversion seems to have dropped each
+        model's last palette; on a PS2 those faces show whatever is in video
+        memory there). Those textures are plain grunge maps that take their
+        colour from the palette, so borrow the palette that covers the most
+        triangles on the same part (then its parent, then its siblings)."""
+        missing = getattr(self, "_missing_pal", {})
+        if not missing:
+            return
+        from collections import Counter
+        by_joint = {}
+        for s in self.surfaces:
+            if isinstance(s.pal, int):
+                by_joint.setdefault(s.joint, Counter())[s.pal] += len(s.tris)
+        notes = {}
+        for s in self.surfaces:
+            if s.material not in missing or s.pal is not None:
+                continue
+            j = s.joint
+            par = self.parents[j] if 0 <= j < len(self.parents) else -1
+            sib = Counter()
+            for jj, c in by_joint.items():
+                if jj != j and 0 <= jj < len(self.parents) and self.parents[jj] == par:
+                    sib.update(c)
+            pick = None
+            for c in (by_joint.get(j), by_joint.get(par), sib):
+                if c:
+                    pick = c.most_common(1)[0][0]
+                    break
+            if pick is None and self.palettes:
+                pick = max(self.palettes)            # the last one there is
+            s.pal = pick
+            want = missing[s.material]
+            notes[want] = notes.get(want, set()) | ({pick} if pick is not None else set())
+        n = len({c for c in self.palettes})
+        for want, got in sorted(notes.items()):
+            used = ", ".join(f"{g:#x}" for g in sorted(got)) or "none"
+            self.warnings.append(f"palette {want:#x} is missing from the game files (the model stores {n}); "
+                                 f"borrowed {used} from the same part")
 
     # ------------------------------------------------------------------
     def _unhidden_local(self, i):

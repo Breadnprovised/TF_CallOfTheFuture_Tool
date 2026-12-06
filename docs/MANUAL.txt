@@ -19,6 +19,7 @@ Folder layout
     cotf_core.py              archives, decompression, models, textures (library)
     cotf_export.py            glTF (.glb) / OBJ / PNG writer (library)
     cotf_anim.py              animations (library)
+    cotf_atlas.py             texture atlas packing (library)
     cotf_audio.py             audio: PS-ADPCM decoder, sound lists, .wav (library)
 The .bat files run the matching script with "py -3" (or "python" if the py
 launcher isn't installed); drag a game folder onto a .bat to open it
@@ -159,12 +160,47 @@ textures (with their own palettes) automatically.
           the dot keeps it at the top of the folder). The "Export Folder"
           button (right of "Export") opens that folder.
           The .glb refers to the PNGs by file name, so keep them together.
-          What goes in depends on the Settings (O):
+          What goes in depends on the Export Settings (O):
           - the pieces (surfaces) with normals, UVs and vertex colours, and a
             material per texture (alpha cut-out where the texture has
             transparency, alpha blending where the game blends): merged into
             one mesh named after the model, or with Merge Pieces off, every
             piece as its own mesh named surfNNN_<node>;
+          - with Convert to Texture Atlas on, one texture instead of one per
+            texture/palette pair: <name>_atlas.png, with the UVs moved onto
+            it, and one material per way of drawing (atlas, atlas_cutout,
+            atlas_blend). Nothing is scaled, so every texel is kept. Only
+            the part of each texture the model uses is copied (with a 4-texel
+            border that repeats the texture, so filtering doesn't bleed in
+            from neighbours), identical images are stored once, and the
+            blocks are packed tightly (some are laid sideways). Sub-options:
+              Remove Tiling (on): faces that repeat a texture (a tread or
+                stripe tiled 8 times) are cut along the repeat lines, so
+                each texture goes in once. Off: the repeats are baked in as
+                copies instead, which needs long strips of texels and makes
+                some atlases very large (up to 4096x4096).
+              Power of 2 Resolution (on): both sides are powers of two
+                (e.g. 1024x512), the smallest such size; the border gets
+                thinner (2, 1 or none) when that makes a smaller size fit.
+                Off: the smallest possible atlas (sides rounded up to 4).
+              1:1 (off; needs Power of 2 Resolution): a square atlas.
+            The model looks the same in every case: every model's atlas was
+            checked texel by texel against the original textures;
+          - with Separate Robot and Vehicle Modes on, characters that can
+            transform are written as two models, <name>_Robot.glb and
+            <name>_Vehicle.glb, sharing one set of texture PNGs. The game
+            keeps one model per character; its vehicle (or beast, gun, ...)
+            mode is the last frame of the transformation clip (slot 0 of
+            the unit's own pack), so the vehicle model is the robot model
+            in that pose, as its own bind pose, with parts the
+            transformation hides left out (or, with a skeleton, kept at a
+            tiny scale like the game's other hidden parts). Animations go
+            with the robot model only (Blender would show the vehicle model
+            in the first clip's pose otherwise). Characters without a
+            transformation - Grimlock, the Dinobots and most later units,
+            combiners, plain vehicles and creatures, and units that borrow
+            another model's clips (Megatron #2, the clones) - are written
+            as one model as usual;
           - with Export Skeleton on, the skeleton: every node of the model
             (000_name, 001_name, ...) as a bone in the bind pose, and the
             vertex weights. The game attaches every piece rigidly to one
@@ -189,16 +225,32 @@ textures (with their own palettes) automatically.
           the skeleton they are left out.
           While you are typing in the search box, plain E types an "e";
           use Ctrl+E or the button, or press Enter/Esc to leave the box.
-  O or the "Settings" button (top right)
+  O or the "Export Settings" button (top right)
           export settings, remembered between sessions (click a setting to
           switch it; the panel shares the right edge with the surface
           inspector and the animations):
             Merge Pieces (on)     Automatically merge the model's
                                   individual pieces into a single mesh.
+            Convert to Texture Atlas (off)  Export the model's multiple
+                                  textures to a single atlas, automatically
+                                  adjusting UVs to support it.
+              Remove Tiling (on)  Adjust the model to remove the need for
+                                  duplicate textures in the texture atlas.
+                                  This reduces its size but slightly
+                                  increases the model's face count.
+              Power of 2 Resolution (on)  Power-of-two sides; off: the
+                                  smallest possible atlas.
+              1:1 (off)           Square atlas (needs Power of 2
+                                  Resolution; greyed out without it).
+            Separate Robot and Vehicle Modes (off)  Export the robot and
+                                  vehicle modes as two separate models, if
+                                  the character can transform. Animations
+                                  are exported with the robot model.
             Export Skeleton (on)  Export the model's bones and weights,
                                   if they exist.
-            Export Animations (off)  Export the model's animations, if they
-                                  exist. Needs Export Skeleton.
+              Export Animations (off)  Export the model's animations, if
+                                  they exist (needs Export Skeleton; greyed
+                                  out without it).
   F12     screenshot (screenshots folder next to the .bat files)
 
 The bottom line shows the scan progress, how many models and textures are
@@ -279,6 +331,13 @@ OUT_DIR/<archive>/textures/<entry>/. Everything takes about two minutes
 and 340 MB.
   --obj            Wavefront OBJ + MTL instead of .glb (no skeleton)
   --separate       every piece as its own mesh (Merge Pieces off)
+  --split-modes    robot and vehicle modes as two models (Separate Robot and
+                   Vehicle Modes)
+  --atlas          one texture atlas per model (Convert to Texture Atlas)
+  --atlas-keep-tiling  bake repeats in instead of cutting faces (Remove
+                   Tiling off)
+  --atlas-any-size smallest possible atlas (Power of 2 Resolution off)
+  --atlas-square   square power-of-two atlas (1:1)
   --no-skeleton    leave out bones and weights (Export Skeleton off)
   --animations own|moves|all|none
                    moves: the unit's own clips and its battle moveset;

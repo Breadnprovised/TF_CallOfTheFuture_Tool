@@ -22,6 +22,8 @@ import re
 import struct
 
 import numpy as np
+
+import cotf_atlas
 from PIL import Image
 
 
@@ -230,7 +232,9 @@ def _animations(model, anims, Rw, parents_gl, rest, B):
     for b in anims:
         clip = b.clip
         nf = max(1, clip.frames)
-        W = pose_frames(model, b, np.arange(nf), min_scale=1e-5)        # row vectors
+        # clips are evaluated on the original model (a posed copy, such as
+        # the vehicle mode, only changes the bind pose)
+        W = pose_frames(getattr(model, "anim_source", model), b, np.arange(nf), min_scale=1e-5)
         G = np.swapaxes(W, 2, 3) @ ib_rw                              # W^T . bind^-T . Rw
         L = G.copy()
         if has_p.any():
@@ -279,12 +283,54 @@ def _animations(model, anims, Rw, parents_gl, rest, B):
     return out
 
 
-def export_glb(model, out_dir, base, merge=True, skeleton=True, anims=None):
+def _atlas_file(base):
+    return f"{base}_atlas.png"
+
+
+ATLAS_DEFAULTS = {"remove_tiling": True, "pot": True, "square": False}
+
+
+def _atlas_opts(atlas):
+    """atlas: False/None (off), True (defaults) or a dict of cotf_atlas.build
+    options: remove_tiling, pot, square."""
+    if not atlas:
+        return None
+    o = dict(ATLAS_DEFAULTS)
+    if isinstance(atlas, dict):
+        o.update({k: bool(v) for k, v in atlas.items() if k in o})
+    if not o["pot"]:
+        o["square"] = False                 # square needs power-of-two sides
+    return o
+
+
+def _apply_atlas(model, pieces, out_dir, base, opts):
+    """Convert to Texture Atlas: write <base>_atlas.png and return the pieces
+    with new UVs, and the texture key to use per surface."""
+    img, pieces, alpha = cotf_atlas.build(model, pieces, _tex_key, **opts)
+    if img is None:
+        return pieces, {}, {}
+    fn = _atlas_file(base)
+    Image.fromarray(img, "RGBA").save(os.path.join(out_dir, fn))
+    keys, files = {}, {}
+    for i, pc in enumerate(pieces):
+        if i in alpha:
+            k = ("atlas", alpha[i])
+            keys[id(pc[0])] = k
+            files[k] = (fn, alpha[i])
+    return pieces, keys, files
+
+
+def export_glb(model, out_dir, base, merge=True, skeleton=True, anims=None, atlas=False, tex_base=None):
     """merge: one mesh for the whole model (a primitive per material) instead
     of one mesh per piece. skeleton: joints, skin and vertex weights.
-    anims: clips (cotf_anim.Binding) to add as animations (needs skeleton)."""
+    anims: clips (cotf_anim.Binding) to add as animations (needs skeleton).
+    atlas: all textures in one image (see cotf_atlas), UVs adjusted: False,
+    True (default options) or {"remove_tiling", "pot", "square"}."""
+    atlas = _atlas_opts(atlas)
     os.makedirs(out_dir, exist_ok=True)
-    texfiles = write_textures(model, out_dir, base)
+    tex_base = tex_base or base             # texture file names (shared by the robot/vehicle files)
+    texfiles = {} if atlas else write_textures(model, out_dir, tex_base)
+    atlas_key = {}
     nn = len(model.parents) if skeleton else 0
     B = _Buf()
     gl_nodes = []
@@ -344,21 +390,36 @@ def export_glb(model, out_dir, base, merge=True, skeleton=True, anims=None):
 
     # materials
     materials, mat_index = [], {}
-    images, textures = [], []
+    images, textures, tex_index = [], [], {}
+
+    def tkey(s):
+        return atlas_key.get(id(s), None) if atlas else _tex_key(s)
+
+    def mkey(s):
+        k = tkey(s)
+        if atlas and k is not None:       # one material per way of drawing
+            return (k, s.blend if k[1] else False)
+        return (k, s.blend)
 
     def material_for(s):
-        k = (_tex_key(s), s.blend)
+        k = mkey(s)
         if k in mat_index:
             return mat_index[k]
-        m = {"name": (s.mat_name or f"mat{s.material}") + ("" if s.tex is None else f"_{s.tex.name}"),
+        if atlas and k[0] is not None:
+            name = "atlas" + ("" if not k[0][1] else "_blend" if k[1] else "_cutout")
+        else:
+            name = (s.mat_name or f"mat{s.material}") + ("" if s.tex is None else f"_{s.tex.name}")
+        m = {"name": name,
              "doubleSided": True,
              "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 1.0}}
-        tk = _tex_key(s)
+        tk = tkey(s)
         if tk is not None and tk in texfiles:
             fn, has_alpha = texfiles[tk]
-            images.append({"uri": fn})
-            textures.append({"source": len(images) - 1, "sampler": 0})
-            m["pbrMetallicRoughness"]["baseColorTexture"] = {"index": len(textures) - 1}
+            if fn not in tex_index:
+                images.append({"uri": fn})
+                textures.append({"source": len(images) - 1, "sampler": 0})
+                tex_index[fn] = len(textures) - 1
+            m["pbrMetallicRoughness"]["baseColorTexture"] = {"index": tex_index[fn]}
             if has_alpha:
                 m["alphaMode"] = "BLEND" if s.blend else "MASK"
                 if not s.blend:
@@ -381,6 +442,8 @@ def export_glb(model, out_dir, base, merge=True, skeleton=True, anims=None):
         pos, nrm, uv, col, tris = _weld(p0, n0, s.uv, s.col, s.tris)
         pieces.append((s, pos.astype(np.float32), _fix_normals(pos, nrm, tris), uv.astype(np.float32),
                        col.astype(np.uint8), tris.astype(np.uint32)))
+    if atlas:
+        pieces, atlas_key, texfiles = _apply_atlas(model, pieces, out_dir, tex_base, atlas)
 
     def primitive(group):
         """One primitive from pieces sharing a material."""
@@ -423,7 +486,7 @@ def export_glb(model, out_dir, base, merge=True, skeleton=True, anims=None):
     if merge and pieces:
         groups = {}
         for pc in pieces:
-            groups.setdefault((_tex_key(pc[0]), pc[0].blend), []).append(pc)
+            groups.setdefault(mkey(pc[0]), []).append(pc)
         add_mesh(base, [primitive(g) for g in groups.values()])
     else:
         for pc in pieces:
@@ -478,16 +541,31 @@ def export_glb(model, out_dir, base, merge=True, skeleton=True, anims=None):
 # ----------------------------------------------------------------------------
 # Wavefront OBJ (no skeleton)
 # ----------------------------------------------------------------------------
-def export_obj(model, out_dir, base, merge=True):
+def export_obj(model, out_dir, base, merge=True, atlas=False, tex_base=None):
+    atlas = _atlas_opts(atlas)
     os.makedirs(out_dir, exist_ok=True)
-    texfiles = write_textures(model, out_dir, base)
+    pieces = []
+    for s in model.surfaces:
+        if len(s.tris):
+            pieces.append((s, *_weld(s.pos, s.nrm, s.uv, s.col, s.tris)))
+    if atlas:
+        pieces, akey, texfiles = _apply_atlas(model, pieces, out_dir, tex_base or base, atlas)
+
+        def tkey(s):
+            return akey.get(id(s))
+    else:
+        texfiles = write_textures(model, out_dir, tex_base or base)
+        tkey = _tex_key
     mtl_names = {}
     mtl = []
-    for s in model.surfaces:
-        k = _tex_key(s)
+    for s, *_rest in pieces:
+        k = tkey(s)
         if k in mtl_names:
             continue
-        nm = f"m{len(mtl_names):03d}" + ("" if s.tex is None else f"_{s.tex.name}")
+        if atlas and k is not None:
+            nm = "atlas" + ("_alpha" if k[1] else "")
+        else:
+            nm = f"m{len(mtl_names):03d}" + ("" if s.tex is None else f"_{s.tex.name}")
         mtl_names[k] = nm
         mtl.append(f"newmtl {nm}\nKd 1 1 1\nKa 0 0 0\nKs 0 0 0\nd 1\nillum 1")
         if k is not None and k in texfiles:
@@ -501,15 +579,12 @@ def export_obj(model, out_dir, base, merge=True):
     with open(path, "w") as f:
         f.write(f"# {base} - Transformers: Call of the Future (PS2)\nmtllib {base}.mtl\n")
         vo = 1
-        for s in model.surfaces:
-            if not len(s.tris):
-                continue
-            pos, nrm, uv, col, tris = _weld(s.pos, s.nrm, s.uv, s.col, s.tris)
+        for s, pos, nrm, uv, col, tris in pieces:
             if not merge:
                 f.write(f"o surf{s.index:03d}_{model.names[s.joint]}\n")
             elif vo == 1:
                 f.write(f"o {base}\n")
-            f.write(f"usemtl {mtl_names[_tex_key(s)]}\n")
+            f.write(f"usemtl {mtl_names[tkey(s)]}\n")
             c = col[:, :3].astype(np.float32) / 255
             f.write("".join(f"v {p[0]:.6f} {p[1]:.6f} {p[2]:.6f} {q[0]:.4f} {q[1]:.4f} {q[2]:.4f}\n"
                             for p, q in zip(pos, c)))
@@ -521,12 +596,31 @@ def export_obj(model, out_dir, base, merge=True):
     return path
 
 
-def export_model(obj, out_dir, fmt="glb", base=None, merge=True, skeleton=True, anims=None):
-    """merge: Merge Pieces (one mesh for the whole model); skeleton: Export
+def export_model(obj, out_dir, fmt="glb", base=None, merge=True, skeleton=True, anims=None, atlas=False,
+                 vehicle=None):
+    """merge: Merge Pieces (one mesh for the whole model); atlas: Convert to
+    Texture Atlas (one texture, UVs adjusted); skeleton: Export
     Skeleton (bones and weights); anims: Export Animations (cotf_anim.Binding
-    list, glTF with skeleton only). OBJ has no skeleton."""
+    list, glTF with skeleton only). OBJ has no skeleton.
+    vehicle: the unit's transformation (cotf_anim.transformation) to export
+    the robot and vehicle modes as two models, <base>_Robot and
+    <base>_Vehicle (the end pose of the transformation), sharing the texture
+    files; the animations go with the robot model. Returns the path of the
+    (robot) model; export_model.paths lists every model file written."""
     m = _model(obj)
     base = safe(base or getattr(obj, "name", None) or m.name or "model")
-    if fmt == "obj":
-        return export_obj(m, out_dir, base, merge)
-    return export_glb(m, out_dir, base, merge, skeleton, anims if skeleton else None)
+    one = export_obj if fmt == "obj" else None
+
+    def write(model, name, a):
+        if one:
+            return export_obj(model, out_dir, name, merge, atlas, tex_base=base)
+        return export_glb(model, out_dir, name, merge, skeleton, a if skeleton else None, atlas, tex_base=base)
+    if vehicle is None:
+        path = write(m, base, anims)
+        export_model.paths = [path]
+        return path
+    from cotf_anim import posed_model
+    car = posed_model(m, vehicle, vehicle.clip.frames - 1)
+    path = write(m, base + "_Robot", anims)
+    export_model.paths = [path, write(car, base + "_Vehicle", None)]
+    return path

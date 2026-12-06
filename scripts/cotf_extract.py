@@ -15,6 +15,15 @@ Writes
 Options
     --obj             write Wavefront OBJ + MTL instead of .glb (no skeleton)
     --separate        every piece as its own mesh (default: merged into one)
+    --split-modes     characters that can transform: the robot and vehicle
+                      modes as two models, <name>_Robot and <name>_Vehicle
+    --atlas           all of a model's textures in one image (<name>_atlas.png),
+                      UVs adjusted (Convert to Texture Atlas); with it:
+      --atlas-keep-tiling  bake repeating textures in as copies instead of
+                      cutting the faces (Remove Tiling off)
+      --atlas-any-size  smallest possible atlas instead of power-of-two sides
+                      (Power of 2 Resolution off)
+      --atlas-square    square power-of-two atlas (1:1)
     --no-skeleton     leave out the bones and weights (and animations)
     --animations WHICH  animations added to each .glb (D_ANI.BIN clips that fit
                       the model): own (default; the unit's own clips, D_ANI
@@ -58,6 +67,14 @@ def main():
     ap.add_argument("paths", nargs="+", help="OUT_DIR GAME_FOLDER  (or just GAME_FOLDER with --list)")
     ap.add_argument("--obj", action="store_true", help="OBJ + MTL instead of glTF binary (.glb)")
     ap.add_argument("--separate", action="store_true", help="one mesh per piece instead of one merged mesh")
+    ap.add_argument("--split-modes", action="store_true",
+                    help="export robot and vehicle modes as separate models")
+    ap.add_argument("--atlas", action="store_true", help="put each model's textures into one texture atlas")
+    ap.add_argument("--atlas-keep-tiling", action="store_true",
+                    help="atlas: bake repeating textures in instead of cutting faces")
+    ap.add_argument("--atlas-any-size", action="store_true",
+                    help="atlas: smallest size instead of power-of-two sides")
+    ap.add_argument("--atlas-square", action="store_true", help="atlas: square power-of-two")
     ap.add_argument("--no-skeleton", action="store_true", help="leave out the bones and weights")
     ap.add_argument("--animations", choices=("own", "moves", "all", "none"), default="own",
                     help="animations in each .glb: own (the unit's own clips, default), "
@@ -129,8 +146,10 @@ def main():
     nm = nt = 0
     fails = []
     clips = []
-    if not a.textures_only and not a.obj and not a.no_skeleton and a.animations != "none":
+    want_anims = not a.obj and not a.no_skeleton and a.animations != "none"
+    if not a.textures_only and (want_anims or a.split_modes):
         clips = cotf_anim.scan_clips(index.archives)
+    nsplit = 0
     nanim = 0
     if not a.textures_only:
         for k, r in enumerate(models):
@@ -138,12 +157,18 @@ def main():
                 m = r.load()
                 base = model_base(r, m)
                 d = os.path.join(out, r.entry.archive.stem, "models", base)
-                anims = cotf_anim.matching(m, clips, cotf_anim.unit_of(r)) if clips else []
+                unit = cotf_anim.unit_of(r)
+                every = cotf_anim.matching(m, clips, unit) if clips else []
+                vehicle = cotf_anim.transformation(m, every, unit) if a.split_modes else None
+                nsplit += vehicle is not None
+                anims = every if want_anims else []
                 if a.animations in ("own", "moves"):
                     keep = (0,) if a.animations == "own" else (0, 1)
                     anims = [b for b in anims if cotf_anim.kind_of(b) in keep]
                 export_model(m, d, fmt="obj" if a.obj else "glb", base=base,
-                             merge=not a.separate, skeleton=not a.no_skeleton, anims=anims)
+                             merge=not a.separate, skeleton=not a.no_skeleton, anims=anims, vehicle=vehicle,
+                             atlas=a.atlas and {"remove_tiling": not a.atlas_keep_tiling,
+                                                "pot": not a.atlas_any_size, "square": a.atlas_square})
                 nm += 1
                 nanim += len(anims)
             except Exception as ex:          # noqa: BLE001
@@ -198,6 +223,7 @@ def main():
         if spoken:
             cotf_audio.write_dialogue_csv(os.path.join(out, "audio", "VOICE", "dialogue.csv"), spoken)
     print(f"exported {nm} models" + (f" ({nanim} animations)" if nanim else "")
+          + (f", {nsplit} split into robot and vehicle modes" if a.split_modes else "")
           + f", {nt} textures" + (f" and {na} sounds" if a.audio else "")
           + f" to {os.path.abspath(out)} in {time.time() - t0:.0f} s")
     for f in fails:

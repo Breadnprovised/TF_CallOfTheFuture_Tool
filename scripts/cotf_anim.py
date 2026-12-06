@@ -555,14 +555,15 @@ def _rows_batch(q):
     return R
 
 
-def local_matrices(model, binding, frames, min_scale=0.0):
+def local_matrices(model, binding, frames, min_scale=0.0, unhide=False):
     """Local row-vector matrices, shape (frames, nodes, 4, 4), at clip frames
     `frames` (counted from clip.start). Nodes the clip doesn't animate keep
     their own matrix. min_scale > 0 keeps scales away from 0 (for exporters
-    that need invertible matrices)."""
+    that need invertible matrices); unhide: scales of ~0 become 1 (where a
+    hidden part sits when it is shown)."""
     f = binding.clip.start + np.atleast_1d(np.asarray(frames, np.float64))
     nf = len(f)
-    base = _base_locals(model, min_scale)
+    base = np.array(model.local_bind, np.float64).reshape(-1, 4, 4) if unhide else _base_locals(model, min_scale)
     L = np.repeat(base[None], nf, 0)
     trs = node_trs(model)
     for t, j in binding.joints:
@@ -574,7 +575,9 @@ def local_matrices(model, binding, frames, min_scale=0.0):
         P = np.stack([_sample(t.pos[k], f) if t.pos[k] is not None else np.full(nf, p[k]) for k in range(3)], 1)
         if binding.tscale != 1.0 and any(v is not None for v in t.pos):
             P = P * binding.tscale
-        if min_scale:
+        if unhide:
+            S = np.where(np.abs(S) < 1e-3, 1.0, S)
+        elif min_scale:
             S = np.where(np.abs(S) < min_scale, np.where(S < 0, -min_scale, min_scale), S)
         M = np.zeros((nf, 4, 4))
         M[:, :3, :3] = _rows_batch(Q) * S[:, :, None]
@@ -603,3 +606,74 @@ def pose_frames(model, binding, frames, min_scale=0.0):
 def pose(model, binding, frame, min_scale=0.0):
     """World matrices (nodes, 4, 4) at one (fractional) clip frame."""
     return pose_frames(model, binding, [frame], min_scale)[0]
+
+
+# ----------------------------------------------------------------------------
+# Robot and vehicle modes
+# ----------------------------------------------------------------------------
+def transformation(model, bindings, unit):
+    """The binding of the unit's transformation (robot -> vehicle/alternate
+    mode), or None: slot 0 of its own pack (D_ANI 224 + unit), when that clip
+    fits the model (90% of its tracks) and ends far from the robot (bind)
+    pose and starts close to it. Combiners,
+    Trypticon and Skylynx keep other sequences there; plain vehicles and
+    creatures have no robot mode; many later units have no clip at all."""
+    if unit is None:
+        return None
+    pack = UNIT_PACK_BASE + unit
+    for b in bindings:
+        if b.kind != 0 or not any(e == pack and s == 0 for _a, e, s in [b.clip.source] + list(b.clip.copies)):
+            continue
+        if b.score < 0.9:            # made for another model (clones, stand-ins borrow other units' clips)
+            return None
+        W0 = np.asarray(model.world)
+        ext = float(np.ptp(W0[:, 3, :3], 0).max()) or 1.0
+        P = pose_frames(model, b, [0, b.clip.frames - 1])
+        d0 = np.abs(P[0, :, 3, :3] - W0[:, 3, :3]).max() / ext
+        d1 = np.abs(P[1, :, 3, :3] - W0[:, 3, :3]).max() / ext
+        return b if d1 > 0.2 and d1 > 2 * d0 else None
+    return None
+
+
+def posed_model(model, binding, frame):
+    """A copy of `model` whose own pose (its bind pose, for export) is the
+    clip's pose at `frame` - e.g. the vehicle mode at the end of the
+    transformation. Parts the pose scales to ~0 are hidden like the game's
+    hidden parts; animations exported with it are still evaluated on the
+    original model (posed.anim_source)."""
+    import copy
+    Lp = local_matrices(model, binding, [frame])[0]
+    # the same pose with hidden parts at scale 1 (where they belong when shown)
+    Lu = local_matrices(model, binding, [frame], unhide=True)[0]
+    m = copy.copy(model)
+    for k in ("_anim_trs", "_anim_base", "_anim_order"):
+        if k in m.__dict__:
+            del m.__dict__[k]
+    m.anim_source = getattr(model, "anim_source", model)
+    m.local = [Lp[i] for i in range(len(Lp))]
+    W = world_matrices(model, Lp[None])[0]
+    WB = world_matrices(model, Lu[None])[0]
+    m.world = [W[i] for i in range(len(W))]
+    m.hidden = {i for i in range(len(Lp)) if np.linalg.norm(Lp[i, :3, :3], axis=1).min() < 1e-3}
+    m.local_bind = [Lu[i] for i in range(len(Lu))]
+    m.world_bind = [WB[i] for i in range(len(WB))]
+    under, grew = set(m.hidden), True
+    while grew:
+        grew = False
+        for i, p in enumerate(m.parents):
+            if p in under and i not in under:
+                under.add(i)
+                grew = True
+    m.hidden_tree = under
+    surfs = []
+    for s in model.surfaces:
+        s2 = copy.copy(s)
+        M = W[s.joint]
+        P = np.c_[s.local_pos.astype(np.float64), np.ones(len(s.local_pos))] @ M
+        s2.pos = P[:, :3].astype(np.float32)
+        N = s.local_nrm.astype(np.float64) @ M[:3, :3]
+        ln = np.linalg.norm(N, axis=1, keepdims=True)
+        s2.nrm = (N / np.where(ln > 1e-8, ln, 1)).astype(np.float32)
+        surfs.append(s2)
+    m.surfaces = surfs
+    return m

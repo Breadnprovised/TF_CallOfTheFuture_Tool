@@ -32,8 +32,10 @@ Controls
                                step ([ and ]), loop, speed, scrub the timeline
   E / Ctrl+E / Export button   export current model (.glb + PNG textures)
   Export Folder button         open the export folder (.model_exports)
-  O / Settings button          export settings: Merge Pieces, Export Skeleton,
-                               Export Animations
+  O / Export Settings button   export settings: Merge Pieces, Convert to
+                               Texture Atlas (Remove Tiling, Power of 2
+                               Resolution, 1:1), Separate Robot and Vehicle
+                               Modes, Export Skeleton (Export Animations)
   F12 screenshot (screenshots folder)   H or the Help button: key list
 """
 
@@ -1087,14 +1089,31 @@ class AnimPanel:
 
 
 class SettingsPanel:
-    """Export settings (O / "Settings" button): checkboxes with a short
+    """Export settings (O / "Export Settings" button): checkboxes with a short
     explanation under each, remembered between sessions."""
+    # key, label, default, description, the options it needs (shown indented
+    # under the first, greyed out while any is off)
     OPTIONS = (("merge_pieces", "Merge Pieces", True,
-                "Automatically merge the model's individual pieces into a single mesh."),
+                "Automatically merge the model's individual pieces into a single mesh.", ()),
+               ("texture_atlas", "Convert to Texture Atlas", False,
+                "Export the model's multiple textures to a single atlas, automatically adjusting UVs to "
+                "support it.", ()),
+               ("atlas_remove_tiling", "Remove Tiling", True,
+                "Adjust the model to remove the need for duplicate textures in the texture atlas. This reduces "
+                "its size but slightly increases the model's face count.", ("texture_atlas",)),
+               ("atlas_pot", "Power of 2 Resolution", True,
+                "Export the texture atlas in a resolution that's a power of 2. Turning this off will shrink the "
+                "atlas to its smallest possible size.", ("texture_atlas",)),
+               ("atlas_square", "1:1", False,
+                "Export the texture atlas as a square. This wastes texture space but can be useful for "
+                "compatibility.", ("texture_atlas", "atlas_pot")),
+               ("split_modes", "Separate Robot and Vehicle Modes", False,
+                "Export the robot and vehicle modes as two separate models, if the character can transform. "
+                "Animations are exported with the robot model.", ()),
                ("export_skeleton", "Export Skeleton", True,
-                "Export the model's bones and weights, if they exist."),
+                "Export the model's bones and weights, if they exist.", ()),
                ("export_animations", "Export Animations", False,
-                "Export the model's animations, if they exist. Needs Export Skeleton."))
+                "Export the model's animations, if they exist.", ("export_skeleton",)))
     BOX = 16
 
     def __init__(self, win):
@@ -1107,7 +1126,19 @@ class SettingsPanel:
         cfg = dict(win.cfg.get("export_settings", {}))
         if cfg.get("version", 1) < 2:        # older versions saved Export Animations as on
             cfg.pop("export_animations", None)
-        self.values = {k: bool(cfg.get(k, d)) for k, _l, d, _t in self.OPTIONS}
+        self.values = {k: bool(cfg.get(k, d)) for k, _l, d, _t, _n in self.OPTIONS}
+
+    def enabled(self, key):
+        """False while an option it needs is off."""
+        needs = next(n for k, _l, _d, _t, n in self.OPTIONS if k == key)
+        return all(self.values[n] for n in needs)
+
+    def atlas_options(self):
+        """Convert to Texture Atlas and its sub-options, for export_model."""
+        if not self.values["texture_atlas"]:
+            return False
+        return {"remove_tiling": self.values["atlas_remove_tiling"], "pot": self.values["atlas_pot"],
+                "square": self.values["atlas_pot"] and self.values["atlas_square"]}
 
     def __getitem__(self, k):
         return self.values[k]
@@ -1146,29 +1177,41 @@ class SettingsPanel:
         top = y0 + ph
         add(pyglet.shapes.Rectangle(x0, y0, pw, ph, color=(22, 24, 28, 238), batch=B, group=G0))
         add(pyglet.shapes.Rectangle(x0, y0, 2, ph, color=(60, 64, 72, 255), batch=B, group=G1))
-        add(pyglet.text.Label("Settings", x=x0 + 14, y=top - 20, font_size=FONT + 1, weight="bold",
+        add(pyglet.text.Label("Export Settings", x=x0 + 14, y=top - 20, font_size=FONT + 1, weight="bold",
                               color=(235, 235, 235, 255), batch=B, group=G2))
         add(pyglet.text.Label("Export (E) uses these. Remembered between sessions.", x=x0 + 14, y=top - 38,
                               font_size=FONT - 1, color=(160, 165, 175, 255), batch=B, group=G2))
         y = top - 62
-        for key_, label, _d, text in self.OPTIONS:
+        for key_, label, _d, text, needs in self.OPTIONS:
             on = self.values[key_]
-            ch = 66
+            live = self.enabled(key_)
+            ind = 22 if needs else 0                     # sub-options are indented
+            cx, cw = x0 + 8 + ind, pw - 16 - ind
+            bx = cx + 10
+            desc = pyglet.text.Label(text, x=bx + self.BOX + 10, y=0, font_size=FONT - 1, multiline=True,
+                                     width=cw - self.BOX - 30,
+                                     color=(190, 195, 205, 255) if live else (105, 108, 115, 255),
+                                     batch=B, group=G2)
+            ch = max(66, 44 + int(desc.content_height))
             card_y = y - ch
-            add(pyglet.shapes.Rectangle(x0 + 8, card_y, pw - 16, ch - 6, color=(34, 37, 43, 255), batch=B, group=G0))
-            bx, by = x0 + 18, y - 26
-            add(pyglet.shapes.Rectangle(bx, by, self.BOX, self.BOX, color=(150, 155, 165, 255), batch=B, group=G1))
-            add(pyglet.shapes.Rectangle(bx + 2, by + 2, self.BOX - 4, self.BOX - 4,
-                                        color=(70, 130, 210, 255) if on else (28, 30, 34, 255), batch=B, group=G2))
+            by = y - 26
+            desc.y = by - 18
+            add(desc)
+            add(pyglet.shapes.Rectangle(cx, card_y, cw, ch - 6,
+                                        color=(34, 37, 43, 255) if live else (28, 30, 34, 255), batch=B, group=G0))
+            add(pyglet.shapes.Rectangle(bx, by, self.BOX, self.BOX,
+                                        color=(150, 155, 165, 255) if live else (75, 78, 85, 255), batch=B, group=G1))
+            fill = ((70, 130, 210, 255) if live else (60, 75, 95, 255)) if on else (28, 30, 34, 255)
+            add(pyglet.shapes.Rectangle(bx + 2, by + 2, self.BOX - 4, self.BOX - 4, color=fill, batch=B, group=G2))
             if on:
                 add(pyglet.text.Label("✓", x=bx + self.BOX // 2, y=by + self.BOX // 2, anchor_x="center",
-                                      anchor_y="center", font_size=FONT, color=(255, 255, 255, 255),
+                                      anchor_y="center", font_size=FONT,
+                                      color=(255, 255, 255, 255) if live else (140, 145, 155, 255),
                                       batch=B, group=G2))
             add(pyglet.text.Label(label, x=bx + self.BOX + 10, y=by + 3, font_size=FONT, weight="bold",
-                                  color=(255, 255, 255, 255), batch=B, group=G2))
-            add(pyglet.text.Label(text, x=bx + self.BOX + 10, y=by - 18, font_size=FONT - 1, multiline=True,
-                                  width=pw - self.BOX - 60, color=(190, 195, 205, 255), batch=B, group=G2))
-            self.hits.append((x0 + 8, card_y, pw - 16, ch - 6, key_))
+                                  color=(255, 255, 255, 255) if live else (120, 124, 132, 255), batch=B, group=G2))
+            if live:
+                self.hits.append((cx, card_y, cw, ch - 6, key_))
             y = card_y - 4
 
     def draw(self, scale):
@@ -1191,7 +1234,7 @@ class SettingsPanel:
                 if hx <= x <= hx + hw and hy <= y <= hy + hh:
                     self.values[k] = not self.values[k]
                     self._save()
-                    label = next(lb for kk, lb, _d, _t in self.OPTIONS if kk == k)
+                    label = next(lb for kk, lb, _d, _t, _n in self.OPTIONS if kk == k)
                     self.win.flash(f"{label}: {'on' if self.values[k] else 'off'}")
                     self.rebuild()
                     break
@@ -1277,9 +1320,8 @@ class Viewer(pyglet.window.Window):
         self.help_lbl = pyglet.text.Label(HELP_TEXT, x=0, y=0, font_size=FONT + 1, multiline=True,
                                           width=260, color=(240, 240, 240, 255), anchor_y="top", batch=B, group=F)
         self.buttons = []          # (name, rect, label)
-        for name, text in (("anims", "Animations  (A)"), ("surfaces", "Surfaces  (I)"), ("export", "Export  (E)"), ("expdir", "Export Folder"),
-                           ("settings", "Settings  (O)"),
-                           ("help", "Help  (H)")):
+        for name, text in (("anims", "Animations"), ("surfaces", "Surfaces"), ("export", "Export"),
+                           ("expdir", "Export Folder"), ("settings", "Export Settings"), ("help", "Help")):
             r = pyglet.shapes.Rectangle(0, 0, 10, 26, color=(50, 54, 62, 235), batch=B, group=M)
             lb = pyglet.text.Label(text, x=0, y=0, font_size=FONT, anchor_x="center", anchor_y="center",
                                    color=(235, 235, 235, 255), batch=B, group=F)
@@ -2097,16 +2139,33 @@ class Viewer(pyglet.window.Window):
                    + (", with skeleton" if self.settings["export_skeleton"] else ", no skeleton"))
         model = self.gpu.model
         merge, skel = self.settings["merge_pieces"], self.settings["export_skeleton"]
+        atlas = self.settings.atlas_options()
+        if atlas and ntex:
+            job["opts"] += f", {ntex} texture{'s' if ntex != 1 else ''} in one atlas"
+            job["ntex"] = 1
         anims = list(self.animpanel.items) \
             if skel and self.settings["export_animations"] and self.animpanel.gpu is self.gpu else []
         if anims:
             job["opts"] += f", {len(anims)} animation{'s' if len(anims) != 1 else ''}"
+        split = self.settings["split_modes"]
+        if split and not self.cat.anims_done:
+            self.flash("The animations are still loading - try again in a moment to split the modes", error=True)
+            return
+        unit = anim_mod.unit_of(e)
+        bindings = list(self.animpanel.items) if self.animpanel.gpu is self.gpu else None
+        clips = list(self.cat.clips)
         self.export_job = job
 
         def run():
             try:
+                vehicle = None
+                if split:
+                    bs = bindings if bindings is not None else anim_mod.matching(model, clips, unit)
+                    vehicle = anim_mod.transformation(model, bs, unit)
+                    job["split"] = vehicle is not None
                 job["result"] = export_model(model, out, base=file_base(e.name), merge=merge, skeleton=skel,
-                                             anims=anims)
+                                             anims=anims, atlas=atlas, vehicle=vehicle)
+                job["paths"] = list(export_model.paths)
             except Exception as ex:          # noqa: BLE001
                 job["error"] = ex
             job["finished"] = True
@@ -2137,7 +2196,10 @@ class Viewer(pyglet.window.Window):
             self.flash(f"Export failed: {job['error']}", error=True)
             print("export failed:", job["error"], file=sys.stderr)
             return
-        msg = (f"Exported {os.path.basename(job['result'])} ({job['opts']}; + {job['ntex']} texture PNG"
+        files = " and ".join(os.path.basename(p) for p in job.get("paths", [job["result"]]))
+        if job.get("split") is False:
+            job["opts"] += "; no vehicle mode to split off"
+        msg = (f"Exported {files} ({job['opts']}; + {job['ntex']} texture PNG"
                f"{'s' if job['ntex'] != 1 else ''}) to {os.path.abspath(job['out'])}")
         if job["missing"]:
             msg += f"  ({job['missing']} referenced texture(s) not in the game folder)"
